@@ -2708,7 +2708,13 @@ async function openSharedLink() {
 // pilot to confirm before continuing. iPhones, the foldable iPhone and desktops skip it.
 function showCompanyIPadNotice() {
   const ua = navigator.userAgent;
-  const ipad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  // iPadOS Safari reports itself as a Mac, so "Mac + multi-touch" = iPad. Belt and
+  // braces so NO iPhone ever qualifies: never an iPhone UA, and the screen's short side
+  // must be iPad-sized (smallest iPad, mini = 744 pt; the iPhone Duo reports 466 even
+  // when open, and its Safari can request the desktop/Mac site on the big screen).
+  const short = Math.min(screen.width, screen.height);
+  const ipad = !/iPhone|iPod/.test(ua) &&
+    (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) && short >= 700;
   let ok = false; try { ok = sessionStorage.getItem('personalIPadOK') === '1'; } catch (e) {}
   if (!ipad || ok) return;
   const wrap = document.createElement('div');
