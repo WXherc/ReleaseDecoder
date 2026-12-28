@@ -1915,15 +1915,20 @@ async function fetchMETAR(icao) {
 
 const CK = {
   container: 'iCloud.Vortex-Property.Release-Decoder',
-  apiToken: '9146944b859b91472fe5622e093fa80c97bccccc77079a86dc0e13dab88a6683',  // CloudKit Console → Tokens & Keys → "Website" (Development; origin wxherc.github.io)
-  // Xcode-installed app = 'development'; TestFlight / App Store app = 'production'.
+  // CloudKit Console → Tokens & Keys → "Website", one per environment (origin wxherc.github.io only)
+  tokens: {
+    development: '9146944b859b91472fe5622e093fa80c97bccccc77079a86dc0e13dab88a6683',
+    production:  'a057845515e6698ac9c889845e3f25b58c000e1de3d92f683303b69b17c1deff',
+  },
+  get apiToken() { return this.tokens[env] || this.tokens.production; },
+  // TestFlight / App Store app = 'production' (the default); Xcode-installed app = 'development'.
   // Override per visit with ?ck=development|production
-  environment: 'development',
+  environment: 'production',
 };
 const POLL_MS = 60000;
 
 let container = null, lastStamp = 0, timer = null, onVisible = null, applyFn = null, statusFn = () => {};
-let env = 'development', signedInNow = false;
+let env = (location.search.match(/[?&]ck=(development|production)/) || [])[1] || 'production', signedInNow = false;
 // Last check result, shown in the iCloud menu so a failed sync is visible, not silent.
 const cloudState = { env: '', lastCheck: null, message: 'Not checked yet' };
 function report(msg) { cloudState.lastCheck = new Date(); cloudState.message = msg; statusFn('report'); }
@@ -2079,8 +2084,8 @@ function disarm() {
 // any server. Reading a public record needs no Apple ID — just the web API token.
 // e=d → Development (Xcode-installed app), e=p → Production (TestFlight / App Store).
 const SHARE_TOKENS = {
-  development: CK.apiToken,
-  production: null,   // TODO: Production "Website" token once the CloudKit schema is deployed
+  development: CK.tokens.development,   // links shared from Xcode-installed (Debug) builds
+  production: CK.tokens.production,     // links shared from TestFlight / App Store builds
 };
 
 function parseShareLink(hash = location.hash) {
