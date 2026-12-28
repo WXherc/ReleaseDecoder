@@ -1821,7 +1821,7 @@ async function fetchATIS(icao, preferredTypes = ['dep', 'combined', 'arr']) {
   if (!icao) return null;
   const id = icao.toUpperCase();
   try {
-    const res = await fetch(BASE + id, { headers: { Accept: 'application/json' } });
+    const res = await fetch(BASE + id, { headers: { Accept: 'application/json' }, cache: 'no-store' });   // always fresh (auto-refresh)
     if (!res.ok) return null;
     const data = await res.json();
     if (!Array.isArray(data) || !data.length) return null;
@@ -1850,7 +1850,7 @@ async function fetchATIS(icao, preferredTypes = ['dep', 'combined', 'arr']) {
 async function fetchMETAR(icao) {
   if (!icao) return null;
   try {
-    const res = await fetch('https://metar.vatsim.net/' + icao.toUpperCase());
+    const res = await fetch('https://metar.vatsim.net/' + icao.toUpperCase(), { cache: 'no-store' });
     if (!res.ok) return null;
     const raw = (await res.text()).trim();
     if (!raw || !/\b\d{6}Z\b/.test(raw)) return null; // must look like a METAR
@@ -2425,19 +2425,54 @@ async function loadATIS() {
   const p = state.parsed; if (!p) return;
   for (const [icao, types] of [[p.depICAO, ['dep', 'combined', 'arr']], [p.arrICAO, ['arr', 'combined', 'dep']]]) {
     if (!icao) continue;
-    // US stations: live D-ATIS. International (or any field with no D-ATIS): METAR.
-    const a = await fetchATIS(icao, types);
-    if (a && (a.code || a.text)) {
-      state.atis[icao] = { source: 'atis', code: a.code, type: a.type, text: a.text, time: a.time };
-      state.tempAltim[icao] = parseTempAltim(a.text);
-    } else {
-      const m = await fetchMETAR(icao);
-      state.atis[icao] = m ? { source: 'metar', text: m.raw, time: m.timeZ } : null;
-      if (m) state.tempAltim[icao] = parseTempAltim(m.raw);
-    }
+    const wx = await fetchAirportWx(icao, types);
+    if (state.parsed !== p) return;   // a different release loaded meanwhile
+    applyAirportWx(icao, wx);
     renderRelease();
   }
 }
+
+// US stations: live D-ATIS. International (or any field with no D-ATIS): METAR.
+async function fetchAirportWx(icao, types) {
+  const a = await fetchATIS(icao, types);
+  if (a && (a.code || a.text)) return { source: 'atis', code: a.code, type: a.type, text: a.text, time: a.time };
+  const m = await fetchMETAR(icao);
+  return m ? { source: 'metar', text: m.raw, time: m.timeZ } : null;
+}
+function applyAirportWx(icao, wx) {
+  state.atis[icao] = wx;
+  if (wx) state.tempAltim[icao] = parseTempAltim(wx.text);
+}
+
+// ---------- ATIS auto-refresh ----------
+// Re-fetch every 5 minutes while the page is on screen, and right away when it comes
+// back to the foreground (tab switch / reopening the Home Screen app). Nothing runs in
+// the background. The page only re-draws if an ATIS / METAR actually changed, and a
+// failed fetch (offline) keeps the last good one rather than blanking it.
+const ATIS_REFRESH_MS = 5 * 60 * 1000;
+let atisRefreshing = false, atisLastRefresh = 0;
+async function refreshATIS() {
+  const p = state.parsed;
+  if (!p || document.hidden || atisRefreshing) return;
+  atisRefreshing = true;
+  try {
+    let changed = false;
+    for (const [icao, types] of [[p.depICAO, ['dep', 'combined', 'arr']], [p.arrICAO, ['arr', 'combined', 'dep']]]) {
+      if (!icao) continue;
+      const wx = await fetchAirportWx(icao, types);
+      if (state.parsed !== p) return;
+      if (!wx) continue;   // offline / no data: keep what's shown
+      if (JSON.stringify(wx) !== JSON.stringify(state.atis[icao])) { applyAirportWx(icao, wx); changed = true; }
+    }
+    atisLastRefresh = Date.now();
+    if (changed) renderRelease();
+  } finally { atisRefreshing = false; }
+}
+setInterval(refreshATIS, ATIS_REFRESH_MS);
+document.addEventListener('visibilitychange', () => {
+  // back on screen: refresh if the last check is over a minute old
+  if (!document.hidden && Date.now() - atisLastRefresh > 60 * 1000) refreshATIS();
+});
 function showATIS(icao) {
   const a = state.atis[icao];
   const isMetar = a && a.source === 'metar';
@@ -2624,6 +2659,7 @@ async function loadBytes(bytes, { isSample = false } = {}) {
   state.selectedRunway = null; state.atis = {}; state.tempAltim = {}; rawRendered = false; rawRendering = false;
   $('#sampleBanner').hidden = !isSample;
   renderRelease();
+  atisLastRefresh = Date.now();
   loadATIS();
 }
 
