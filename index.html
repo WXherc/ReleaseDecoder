@@ -1133,6 +1133,16 @@ html, body { overflow-x: clip; }
   :root[data-layout="tablet"] .tps .row { flex-wrap: wrap; overflow: visible; gap: 10px 22px; }
 }
 
+/* one-time "Add to Home Screen" tip (iPhone / iPad Safari) */
+.a2hs-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(86px + env(safe-area-inset-bottom));
+  z-index: 60; width: min(560px, calc(100vw - 24px)); display: flex; align-items: flex-start; gap: 10px;
+  padding: 12px 44px 12px 14px; border-radius: 16px; background: var(--surface); color: var(--text, inherit);
+  border: 1px solid var(--hairline, rgba(0,0,0,.1)); box-shadow: 0 10px 30px rgba(0,0,0,.18); font-size: 14px; line-height: 1.35; }
+.a2hs-bar div { display: flex; flex-direction: column; gap: 3px; }
+.a2hs-bar span { color: var(--secondary, #666); }
+.a2hs-bar .a2hs-icon { color: var(--accent, #0a58b5); font-weight: 800; }
+.a2hs-bar .ck-x { position: absolute; top: 8px; right: 8px; transform: none; }
+
   </style>
 </head>
 <body>
@@ -1993,6 +2003,11 @@ async function check(onRelease, force = false) {
     report(`Couldn't ${step}: ${e && e.message ? e.message : e}`);
   }
 }
+// "Sync now" in the iCloud menu: check immediately, even if the release looks current.
+async function syncNow() {
+  if (!container || !signedInNow || !applyFn) return report('Sign in with your Apple ID to sync');
+  await check(applyFn, true);
+}
 function arm(onRelease) {
   disarm();
   timer = setInterval(() => check(onRelease), POLL_MS);
@@ -2003,6 +2018,56 @@ function disarm() {
   clearInterval(timer); timer = null;
   if (onVisible) document.removeEventListener('visibilitychange', onVisible);
   onVisible = null;
+}
+
+// ---------- Shared release links (from the app's "Web Decoder Link" share) ----------
+// Link: …/ReleaseDecoder/#r=<record>&k=<key>&e=d|p. The app encrypted the PDF on the
+// phone (AES-256-GCM) and put only the ciphertext in the PUBLIC CloudKit database as a
+// SharedRelease record; the key lives in the URL fragment, which browsers never send to
+// any server. Reading a public record needs no Apple ID — just the web API token.
+// e=d → Development (Xcode-installed app), e=p → Production (TestFlight / App Store).
+const SHARE_TOKENS = {
+  development: CK.apiToken,
+  production: null,   // TODO: Production "Website" token once the CloudKit schema is deployed
+};
+
+function parseShareLink(hash = location.hash) {
+  const q = new URLSearchParams(String(hash).replace(/^#/, ''));
+  const record = q.get('r'), key = q.get('k');
+  if (!record || !key) return null;
+  return { record, key, env: q.get('e') === 'p' ? 'production' : 'development' };
+}
+
+function b64uToBytes(s) {
+  s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '=';
+  const bin = atob(s), u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return u8;
+}
+
+// Returns the decrypted PDF bytes (ArrayBuffer) or throws an Error with a user-facing message.
+async function fetchSharedRelease({ record, key, env }) {
+  const token = SHARE_TOKENS[env];
+  if (!token) throw new Error('This link came from the App Store app — web links from it aren\'t switched on yet');
+  const api = `https://api.apple-cloudkit.com/database/1/${CK.container}/${env}/public/records/lookup?ckAPIToken=${token}`;
+  const res = await fetch(api, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                 body: JSON.stringify({ records: [{ recordName: record }] }) });
+  if (!res.ok) throw new Error(`iCloud error (HTTP ${res.status})`);
+  const rec = ((await res.json()).records || [])[0] || {};
+  if (rec.serverErrorCode === 'NOT_FOUND') throw new Error('This shared release has expired or was removed');
+  if (rec.serverErrorCode) throw new Error(`iCloud error: ${rec.serverErrorCode}`);
+  const f = rec.fields || {};
+  const expires = f.expiresAt && f.expiresAt.value;
+  if (expires && expires < Date.now()) throw new Error('This shared release has expired');
+  const url = f.payload && f.payload.value && f.payload.value.downloadURL;
+  if (!url) throw new Error('The shared release is missing its file');
+  const dl = await fetch(url.replace('${f}', 'release.bin'));
+  if (!dl.ok) throw new Error(`Download failed (HTTP ${dl.status})`);
+  const blob = new Uint8Array(await dl.arrayBuffer());
+  try {
+    const k = await crypto.subtle.importKey('raw', b64uToBytes(key), 'AES-GCM', false, ['decrypt']);
+    return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: blob.slice(0, 12) }, k, blob.slice(12));
+  } catch (e) { throw new Error('This link is incomplete or damaged — ask for it to be shared again'); }
 }
 
 // ================= app.js =================
@@ -2590,11 +2655,56 @@ async function loadSample() {
 
 // ---------- init ----------
 async function init() {
+  if (await openSharedLink()) { showHomeScreenTip(true); return; }
+  showHomeScreenTip(false);
   try {
     const stored = await idbGet('release');
     if (stored) { await loadBytes(stored, { isSample: await idbGet('isSample') || false }); return; }
   } catch (e) { console.warn('idb', e); }
   await loadSample();
+}
+
+// ---------- shared release link (#r=…&k=…&e=…) ----------
+// Opens a release someone shared from the app (e.g. over AirDrop). It's kept on this
+// device like an import, but NOT pushed to this visitor's own iCloud mirror (it's
+// someone else's release); its stamp is set to now so an older iCloud release
+// doesn't immediately replace it.
+async function openSharedLink() {
+  const link = parseShareLink();
+  if (!link) return false;
+  history.replaceState(null, '', location.pathname + location.search);   // drop the key from the address bar
+  toast('Opening shared release…');
+  try {
+    const bytes = await fetchSharedRelease(link);
+    await loadBytes(bytes, { isSample: false });
+    await idbSet('release', bytes); await idbSet('isSample', false);
+    const now = Date.now(); markLocal(now); await idbSet('cloudStamp', now);
+    toast(`Opened shared ${state.parsed && state.parsed.flightNumber ? 'Flight ' + state.parsed.flightNumber : 'release'}`);
+    return true;
+  } catch (e) {
+    console.warn('share', e);
+    toast(e.message || 'Could not open the shared release');
+    setTimeout(() => toast(e.message || 'Could not open the shared release'), 2300);   // keep it up a little longer
+    return false;
+  }
+}
+
+// ---------- first visit on iPhone / iPad Safari: suggest Add to Home Screen ----------
+// iOS has no install prompt a site can trigger, so this is a one-time tip.
+function showHomeScreenTip(fromLink) {
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  let seen = false; try { seen = localStorage.getItem('a2hsTipSeen') === '1'; } catch (e) {}
+  if (!ios || standalone || seen) return;
+  try { localStorage.setItem('a2hsTipSeen', '1'); } catch (e) {}
+  const bar = document.createElement('div');
+  bar.className = 'a2hs-bar';
+  bar.innerHTML = '<div><b>Add Release Decoder to your Home Screen</b>' +
+    '<span>Tap Share <span class="a2hs-icon" aria-hidden="true">⬆︎</span> then “Add to Home Screen”.' +
+    (fromLink ? ' A release opened from a link stays here in Safari — open the link again (or import the PDF) inside the Home Screen app.' : '') +
+    '</span></div><button class="ck-x" aria-label="Close">✕</button>';
+  bar.querySelector('button').onclick = () => bar.remove();
+  document.body.appendChild(bar);
 }
 
 // ---------- bottom bar placement ----------
