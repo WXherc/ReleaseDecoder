@@ -1143,6 +1143,18 @@ html, body { overflow-x: clip; }
 .a2hs-bar .a2hs-icon { color: var(--accent, #0a58b5); font-weight: 800; }
 .a2hs-bar .ck-x { position: absolute; top: 8px; right: 8px; transform: none; }
 
+/* iPad-only "Not for use on company iPads" notice (covers the app until confirmed) */
+.ipad-notice { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center;
+  padding: 24px; background: color-mix(in srgb, var(--bg, #f2f2f7) 82%, transparent);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.ipad-card { max-width: 440px; width: 100%; text-align: center; padding: 28px 26px 24px; border-radius: 22px;
+  background: var(--surface); border: 1px solid var(--hairline); box-shadow: 0 18px 50px rgba(0,0,0,.22); }
+.ipad-icon { font-size: 40px; line-height: 1; color: var(--warning, #c2410c); margin-bottom: 10px; }
+.ipad-card h2 { margin: 0 0 10px; font-size: 22px; font-weight: 800; color: var(--text); }
+.ipad-card p { margin: 0 0 20px; font-size: 16px; line-height: 1.45; color: var(--secondary); }
+.ipad-ok { width: 100%; padding: 13px 16px; border: 0; border-radius: 14px; font-size: 16px; font-weight: 700;
+  color: #fff; background: var(--accent); cursor: pointer; }
+
   </style>
 </head>
 <body>
@@ -2655,6 +2667,7 @@ async function loadSample() {
 
 // ---------- init ----------
 async function init() {
+  showCompanyIPadNotice();
   if (await openSharedLink()) { showHomeScreenTip(true); return; }
   showHomeScreenTip(false);
   try {
@@ -2687,6 +2700,31 @@ async function openSharedLink() {
     setTimeout(() => toast(e.message || 'Could not open the shared release'), 2300);   // keep it up a little longer
     return false;
   }
+}
+
+// ---------- iPad: "Not for use on company iPads" ----------
+// The site can't tell a company-issued iPad from a personal one, so on every iPad it
+// shows this notice each time the site is opened (per browser session) and asks the
+// pilot to confirm before continuing. iPhones, the foldable iPhone and desktops skip it.
+function showCompanyIPadNotice() {
+  const ua = navigator.userAgent;
+  const ipad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  let ok = false; try { ok = sessionStorage.getItem('personalIPadOK') === '1'; } catch (e) {}
+  if (!ipad || ok) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'ipad-notice';
+  wrap.setAttribute('role', 'alertdialog'); wrap.setAttribute('aria-modal', 'true');
+  wrap.innerHTML = '<div class="ipad-card">' +
+    '<div class="ipad-icon" aria-hidden="true">⚠︎</div>' +
+    '<h2>Not for use on company iPads</h2>' +
+    '<p>Release Decoder is a personal tool. Please don\'t open it on a company-issued iPad — use your own iPad or phone.</p>' +
+    '<button class="ipad-ok">This is my personal iPad</button>' +
+    '</div>';
+  wrap.querySelector('.ipad-ok').onclick = () => {
+    try { sessionStorage.setItem('personalIPadOK', '1'); } catch (e) {}
+    wrap.remove();
+  };
+  document.body.appendChild(wrap);
 }
 
 // ---------- first visit on iPhone / iPad Safari: suggest Add to Home Screen ----------
