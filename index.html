@@ -30,7 +30,23 @@
         d.dataset.layout = dev === 'desktop' ? 'desktop'
           : open ? 'tablet' : (dev === 'phone' || innerWidth < 600) ? 'phone' : 'tablet';
         d.dataset.orient = innerWidth > innerHeight ? 'landscape' : 'portrait';
+        // Closed foldable cover screen (~466 pt short side; regular iPhones <= 440) with its
+        // camera band on a SIDE: move the top bar's buttons into that band (data-rail).
+        // Test override: ?rail=right|left (fakes an 84 px band).
+        var rail = '';
+        if (railQ) rail = railQ;
+        else if (dev === 'phone' && d.dataset.layout === 'phone' && short >= 450 && short < 560) {
+          var cs = getComputedStyle(probe), l = parseFloat(cs.paddingLeft) || 0, r = parseFloat(cs.paddingRight) || 0;
+          if (Math.max(l, r) >= 40) rail = r >= l ? 'right' : 'left';
+        }
+        if (rail) d.dataset.rail = rail; else delete d.dataset.rail;
       }
+      var probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;' +
+        'padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)';
+      d.appendChild(probe);
+      var railQ = (location.search.match(/[?&]rail=(right|left)/) || [])[1];
+      if (railQ) d.style.setProperty(railQ === 'right' ? '--sa-r' : '--sa-l', '84px');
       layout(); addEventListener('resize', layout); addEventListener('orientationchange', layout);
       if (screen.orientation && screen.orientation.addEventListener) screen.orientation.addEventListener('change', layout);
       // backups for a fold/unfold: the viewport crossing 560/600 px, or the visual viewport resizing
@@ -712,6 +728,8 @@ svg.leaflet-image-layer.leaflet-interactive path {
 	}
 
 :root {
+  /* side safe areas (the foldable cover screen puts its camera band on a side) */
+  --sa-l: env(safe-area-inset-left); --sa-r: env(safe-area-inset-right);
   --bg: #f2f2f7;
   --surface: #ffffff;
   --inset: #ececf1;
@@ -1094,7 +1112,7 @@ html, body { overflow-x: clip; }
 .statrow .stat { min-width: 0; }
 :root[data-layout="phone"] #releaseView > .sec-bar,
 :root[data-layout="tablet"] #releaseView > .sec-bar {
-  position: fixed; left: env(safe-area-inset-left); right: env(safe-area-inset-right); bottom: 0;
+  position: fixed; left: var(--sa-l); right: var(--sa-r); bottom: 0;
   margin: 0; z-index: 30;
 }
 :root[data-layout="phone"] #releaseView:not([hidden]),
@@ -1114,9 +1132,10 @@ html, body { overflow-x: clip; }
 }
 
 /* keep content clear of side sensor bands (foldable cover screen, landscape notches) */
-:root[data-layout="phone"] .view { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
-:root[data-layout="tablet"] .view { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
-.topbar { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
+:root[data-layout="phone"] .view { padding-left: max(10px, var(--sa-l)); padding-right: max(10px, var(--sa-r)); }
+:root[data-layout="tablet"] .view { padding-left: max(16px, var(--sa-l)); padding-right: max(16px, var(--sa-r)); }
+/* (specific enough to beat the phone-layout .topbar padding, so the bar never runs under a side camera band) */
+:root .topbar.topbar { padding-left: max(10px, var(--sa-l)); padding-right: max(10px, var(--sa-r)); }
 /* iPad layout on a narrower screen (open foldable portrait ~669 pt, small iPads in portrait):
    icon-over-label section buttons so all seven fit */
 @media (max-width: 820px) {
@@ -1154,6 +1173,27 @@ html, body { overflow-x: clip; }
 .ipad-card p { margin: 0 0 20px; font-size: 16px; line-height: 1.45; color: var(--secondary); }
 .ipad-ok { width: 100%; padding: 13px 16px; border: 0; border-radius: 14px; font-size: 16px; font-weight: 700;
   color: #fff; background: var(--accent); cursor: pointer; }
+
+/* ---------- closed foldable (cover screen) with its camera band on a side ----------
+   data-rail="right|left" (set in index.html): the top bar becomes a vertical rail in
+   that side band, anchored to the BOTTOM so it stays clear of the camera and the status
+   icons at the top of the band. Order matches the app's rail: tabs, Clear, actions. */
+:root[data-rail] .topbar.topbar {
+  position: fixed; top: auto; bottom: calc(env(safe-area-inset-bottom) + 14px); right: 0; left: auto;
+  width: var(--sa-r); z-index: 40; flex-direction: column; align-items: center; gap: 14px;
+  padding: 0; border: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+:root[data-rail="left"] .topbar.topbar { left: 0; right: auto; width: var(--sa-l); }
+:root[data-rail] .topbar .seg { order: 0; flex-direction: column; margin: 0; padding: 3px; gap: 3px; }
+:root[data-rail] .topbar .seg-btn { padding: 10px 13px; }
+:root[data-rail] #clearBtn { order: 1; font-size: 14px; padding: 7px 12px; }
+:root[data-rail] .topbar-right { order: 2; flex-direction: column; gap: 4px; padding: 3px; }
+:root[data-rail] .topbar-right .icon-btn { width: 40px; height: 40px; }
+:root[data-rail] .view { padding-top: max(8px, env(safe-area-inset-top)); }
+/* the iCloud menu opens as a floating card at the top instead of under the (moved) bar */
+:root[data-rail] .ck-menu { position: fixed; z-index: 45; top: calc(env(safe-area-inset-top) + 8px);
+  left: calc(var(--sa-l) + 10px); right: calc(var(--sa-r) + 10px); border-radius: 16px;
+  background: var(--surface); border: 1px solid var(--hairline); box-shadow: 0 10px 30px rgba(0,0,0,.18); }
 
   </style>
 </head>
